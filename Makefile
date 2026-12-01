@@ -1,11 +1,11 @@
 cc = clang
 lflags = -lglfw -lvulkan
 cflags = -O2
-dflags = -DMULTI_GPU
+dflags ?= ''
 mode ?= 0
 
 ifeq ($(mode),1)
-    dflags += -DDEBUG -Wall
+    dflags = -DDEBUG -Wall
 endif
 
 build/anyspace: src/main.c build/frag.spv build/vert.spv

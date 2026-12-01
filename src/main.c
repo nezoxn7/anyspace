@@ -1,13 +1,15 @@
 #define GLFW_INCLUDE_VULKAN
 #include <GLFW/glfw3.h>
 
+#include <cglm/cglm.h>
+
 #include <stdlib.h>
 #include <stdio.h>
 
 #define MAX_FRAMES_IN_FLIGHT 2U
 #define CFG_MAX_STR_LEN 32
 
-typedef struct LibsData{
+typedef struct LibsDataT{
     // 4 bytes
     uint32_t scImgc; uint32_t countUniqueQueues;
     // 8 bytes
@@ -15,8 +17,8 @@ typedef struct LibsData{
     VkPhysicalDevice physDev; VkDevice dev;
     uint32_t queueFamiliesId[2]; VkQueue gfxQueue; VkQueue presQueue; VkSurfaceFormatKHR surfFormat;
     VkImageView *imgViews;  VkExtent2D imgExtent; VkSwapchainKHR swapchain; VkFramebuffer *FrameBuffer;
-    VkRenderPass RenderPass; VkPipeline pipeline; VkPipelineLayout pipelineLayout;
-    VkCommandPool CommandPool;
+    VkRenderPass RenderPass; VkPipeline pipeline; VkPipelineLayout pipelineLayout; VkCommandPool CommandPool;
+    VkImage depthImg; VkDeviceMemory depthMem; VkImageView depthView;
     // 16 bytes
     VkSemaphore imgAvailible[MAX_FRAMES_IN_FLIGHT]; VkSemaphore renderFinished[MAX_FRAMES_IN_FLIGHT];
     VkFence fences[MAX_FRAMES_IN_FLIGHT]; VkCommandBuffer CommandBuffers[MAX_FRAMES_IN_FLIGHT];
@@ -24,7 +26,7 @@ typedef struct LibsData{
     VkSurfaceCapabilitiesKHR surfCap;
 } LibsData;
 
-typedef struct AnsConfig{
+typedef struct AnsConfigT{
     int WinWidth;
     int WinHeight;
     uint32_t VkVersion;
@@ -133,7 +135,14 @@ int AnsMkWinInstSurf(LibsData *ld, AnsConfig *ansCfg){
 }
 
 int AnsDevInit(LibsData *ld, int GpuId){
-    #ifdef MULTI_GPU
+#ifdef oldGpuSearch
+    uint32_t devCount = 1;
+    VkResult result = vkEnumeratePhysicalDevices(ld->instance, &devCount, &ld->physDev);
+    if (result){
+        fputs("[Error] EnumeratePhysicalDevices\n", stderr);
+        return 3;
+    }
+#else
     uint32_t devCount;
     VkResult result = vkEnumeratePhysicalDevices(ld->instance, &devCount, NULL);
     if ((result != VK_SUCCESS && result != VK_INCOMPLETE) || !devCount) {
@@ -149,13 +158,6 @@ int AnsDevInit(LibsData *ld, int GpuId){
     }
     ld->physDev = devices[GpuId];
     free(devices);
-#else
-    uint32_t devCount = 1;
-    VkResult result = vkEnumeratePhysicalDevices(ld->instance, &devCount, &ld->physDev);
-    if (result){
-        fputs("[Error] EnumeratePhysicalDevices\n", stderr);
-        return 3;
-    }
 #endif
     uint32_t queueFamilyCount;
     vkGetPhysicalDeviceQueueFamilyProperties(ld->physDev, &queueFamilyCount, NULL);
@@ -177,6 +179,7 @@ int AnsDevInit(LibsData *ld, int GpuId){
             ld->queueFamiliesId[1] = i;
         if (queueFamily.queueFlags & VK_QUEUE_GRAPHICS_BIT)
             ld->queueFamiliesId[0] = i;
+        if (ld->queueFamiliesId[0] != UINT32_MAX && ld->queueFamiliesId[1] != UINT32_MAX) break;
     }
     
     free(queueFamilies);
@@ -225,6 +228,35 @@ int AnsDevInit(LibsData *ld, int GpuId){
     
     vkGetDeviceQueue(ld->dev, ld->queueFamiliesId[0], 0, &ld->gfxQueue);
     vkGetDeviceQueue(ld->dev, ld->queueFamiliesId[1], 0, &ld->presQueue);
+    return 0;
+}
+
+static uint32_t ansFindMemoryType(VkPhysicalDevice physDev, uint32_t typeFilter, VkMemoryPropertyFlags prop){
+    VkPhysicalDeviceMemoryProperties memProps;
+    vkGetPhysicalDeviceMemoryProperties(physDev, &memProps);
+    for (uint32_t i = 0; i < memProps.memoryTypeCount; i++){
+        if ((typeFilter & (1u << i)) && (memProps.memoryTypes[i].propertyFlags & prop) == prop)
+            return i;
+    }
+    return UINT32_MAX;
+}
+
+static char ansMkBuffer(VkDevice dev, VkPhysicalDevice physDev, VkMemoryPropertyFlags prop, VkDeviceSize size, VkBufferUsageFlags usage, VkBuffer *buf, VkDeviceMemory *mem){
+    VkBufferCreateInfo bufferInfo = {0};
+    bufferInfo.sType = VK_STRUCTURE_TYPE_BUFFER_CREATE_INFO;
+    bufferInfo.size = size;
+    bufferInfo.usage = usage;
+    bufferInfo.sharingMode = VK_SHARING_MODE_EXCLUSIVE;
+    if (vkCreateBuffer(dev, &bufferInfo, NULL, buf)) return 1;
+
+    VkMemoryRequirements memReqs;
+    vkGetBufferMemoryRequirements(dev, *buf, &memReqs);
+    VkMemoryAllocateInfo allocInfo = {0};
+        allocInfo.sType = VK_STRUCTURE_TYPE_MEMORY_ALLOCATE_INFO;
+        allocInfo.allocationSize = memReqs.size;
+        allocInfo.memoryTypeIndex = ansFindMemoryType(physDev, memReqs.memoryTypeBits, prop);
+    if (vkAllocateMemory(dev, &allocInfo, NULL, mem)) return 2;
+    vkBindBufferMemory(dev, *buf, *mem, 0);
     return 0;
 }
 
@@ -385,6 +417,42 @@ int ansMkSwapChain(LibsData *ld, VkPresentModeKHR vsync){
     return 0;
 }
 
+int ansMKDepth(LibsData *ld){
+    VkFormat depthFormat = VK_FORMAT_D32_SFLOAT;
+    VkExtent3D depthExtent = {ld->imgExtent.width, ld->imgExtent.height, 1};
+    VkImageCreateInfo imgInfo = {0};
+        imgInfo.sType = VK_STRUCTURE_TYPE_IMAGE_CREATE_INFO;
+        imgInfo.imageType = VK_IMAGE_TYPE_2D;
+        imgInfo.extent = depthExtent;
+        imgInfo.mipLevels = 1;
+        imgInfo.arrayLayers = 1;
+        imgInfo.format = depthFormat;
+        imgInfo.tiling = VK_IMAGE_TILING_OPTIMAL;
+        imgInfo.initialLayout = VK_IMAGE_LAYOUT_UNDEFINED;
+        imgInfo.usage = VK_IMAGE_USAGE_DEPTH_STENCIL_ATTACHMENT_BIT;
+        imgInfo.samples = VK_SAMPLE_COUNT_1_BIT;
+        imgInfo.sharingMode = VK_SHARING_MODE_EXCLUSIVE;
+    if (vkCreateImage(ld->dev, &imgInfo, NULL, &ld->depthImg)) return 63;
+
+    VkMemoryRequirements req;
+    vkGetImageMemoryRequirements(ld->dev, ld->depthImg, &req);
+    VkMemoryAllocateInfo allocInfo = {0};
+        allocInfo.sType = VK_STRUCTURE_TYPE_MEMORY_ALLOCATE_INFO;
+        allocInfo.allocationSize = req.size;
+        allocInfo.memoryTypeIndex = ansFindMemoryType(ld->physDev, req.memoryTypeBits, VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT);
+    if (vkAllocateMemory(ld->dev, &allocInfo, NULL, &ld->depthMem)) return 68;
+    if (vkBindImageMemory(ld->dev, ld->depthImg, ld->depthMem, 0)) return 69;
+
+    VkImageSubresourceRange srr = {VK_IMAGE_ASPECT_DEPTH_BIT, 0, 1, 0, 1};
+    VkImageViewCreateInfo viewInfo = {0};
+        viewInfo.sType = VK_STRUCTURE_TYPE_IMAGE_VIEW_CREATE_INFO;
+        viewInfo.image = ld->depthImg;
+        viewInfo.viewType = VK_IMAGE_VIEW_TYPE_2D;
+        viewInfo.format = depthFormat;
+        viewInfo.subresourceRange = srr;
+    return vkCreateImageView(ld->dev, &viewInfo, NULL, &ld->depthView);
+}
+
 VkShaderModule ansCreateShader(char* filename, VkDevice dev){
     FILE *shaderFp = fopen(filename, "rb");
     if (!shaderFp) return NULL;
@@ -410,37 +478,51 @@ VkShaderModule ansCreateShader(char* filename, VkDevice dev){
 }
 
 int ansMkRenderPassPipeline(LibsData *ld){
-    VkAttachmentDescription colorAttachment = {0};
-        colorAttachment.format = ld->surfFormat.format;
-        colorAttachment.samples = VK_SAMPLE_COUNT_1_BIT;
-        colorAttachment.loadOp = VK_ATTACHMENT_LOAD_OP_CLEAR;
-        colorAttachment.storeOp = VK_ATTACHMENT_STORE_OP_STORE;
-        colorAttachment.stencilLoadOp = VK_ATTACHMENT_LOAD_OP_DONT_CARE;
-        colorAttachment.stencilStoreOp = VK_ATTACHMENT_STORE_OP_DONT_CARE;
-        colorAttachment.initialLayout = VK_IMAGE_LAYOUT_UNDEFINED;
-        colorAttachment.finalLayout = VK_IMAGE_LAYOUT_PRESENT_SRC_KHR;
+    VkAttachmentDescription Attachments[2] = {0}; // 0 - color, 1 - depth
+        Attachments[0].format = ld->surfFormat.format;
+        Attachments[0].samples = VK_SAMPLE_COUNT_1_BIT;
+        Attachments[0].loadOp = VK_ATTACHMENT_LOAD_OP_CLEAR;
+        Attachments[0].storeOp = VK_ATTACHMENT_STORE_OP_STORE;
+        Attachments[0].stencilLoadOp = VK_ATTACHMENT_LOAD_OP_DONT_CARE;
+        Attachments[0].stencilStoreOp = VK_ATTACHMENT_STORE_OP_DONT_CARE;
+        Attachments[0].initialLayout = VK_IMAGE_LAYOUT_UNDEFINED;
+        Attachments[0].finalLayout = VK_IMAGE_LAYOUT_PRESENT_SRC_KHR;
+    
+        Attachments[1].format = VK_FORMAT_D32_SFLOAT;
+        Attachments[1].samples = VK_SAMPLE_COUNT_1_BIT;
+        Attachments[1].loadOp = VK_ATTACHMENT_LOAD_OP_CLEAR;
+        Attachments[1].storeOp = VK_ATTACHMENT_STORE_OP_DONT_CARE;
+        Attachments[1].stencilLoadOp = VK_ATTACHMENT_LOAD_OP_DONT_CARE;
+        Attachments[1].stencilStoreOp = VK_ATTACHMENT_STORE_OP_DONT_CARE;
+        Attachments[1].initialLayout = VK_IMAGE_LAYOUT_UNDEFINED;
+        Attachments[1].finalLayout = VK_IMAGE_LAYOUT_DEPTH_STENCIL_ATTACHMENT_OPTIMAL;
     
     VkAttachmentReference coloRef = {0};
         coloRef.attachment = 0;
         coloRef.layout = VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL;
 
+    VkAttachmentReference depthRef = {0};
+        depthRef.attachment = 1;
+        depthRef.layout = VK_IMAGE_LAYOUT_DEPTH_STENCIL_ATTACHMENT_OPTIMAL;
+
     VkSubpassDescription subPass = {0};
         subPass.colorAttachmentCount = 1;
         subPass.pColorAttachments = &coloRef;
         subPass.pipelineBindPoint = VK_PIPELINE_BIND_POINT_GRAPHICS;
+        subPass.pDepthStencilAttachment = &depthRef;
 
     VkSubpassDependency SPDep = {0};
-        SPDep.srcStageMask = VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT;
-        SPDep.dstStageMask = VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT;
+        SPDep.srcStageMask = VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT | VK_PIPELINE_STAGE_EARLY_FRAGMENT_TESTS_BIT;
+        SPDep.dstStageMask = VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT | VK_PIPELINE_STAGE_EARLY_FRAGMENT_TESTS_BIT;
         SPDep.srcSubpass = VK_SUBPASS_EXTERNAL;
-        SPDep.dstAccessMask = VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT;
+        SPDep.dstAccessMask = VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT | VK_ACCESS_DEPTH_STENCIL_ATTACHMENT_WRITE_BIT;
         //SPDep.dstSubpass = 0;
         //SPDep.srcAccessMask = 0;
 
     VkRenderPassCreateInfo renderPassInfo = {0};
         renderPassInfo.sType = VK_STRUCTURE_TYPE_RENDER_PASS_CREATE_INFO;
-        renderPassInfo.attachmentCount = 1;
-        renderPassInfo.pAttachments = &colorAttachment;
+        renderPassInfo.attachmentCount = 2;
+        renderPassInfo.pAttachments = Attachments;
         renderPassInfo.subpassCount = 1;
         renderPassInfo.pSubpasses = &subPass;
         renderPassInfo.dependencyCount = 1;
@@ -559,15 +641,18 @@ int ansMkRenderPassPipeline(LibsData *ld){
 
 int ansMkFrameBuffers(LibsData *ld){
     ld->FrameBuffer = malloc(ld->scImgc * sizeof(VkFramebuffer));
+    VkImageView FBAtt[2] = {0, ld->depthView};
+
     VkFramebufferCreateInfo fbInfo = {0};
         fbInfo.sType = VK_STRUCTURE_TYPE_FRAMEBUFFER_CREATE_INFO;
         fbInfo.renderPass = ld->RenderPass;
-        fbInfo.attachmentCount = 1;
+        fbInfo.attachmentCount = 2;
         fbInfo.width = ld->imgExtent.width;
         fbInfo.height = ld->imgExtent.height;
         fbInfo.layers = 1;
-    for(uint32_t i = 0; i < ld->scImgc; i++){
-        fbInfo.pAttachments = ld->imgViews+i;
+        fbInfo.pAttachments = FBAtt;
+    for (uint32_t i = 0; i < ld->scImgc; i++){
+        FBAtt[0] = ld->imgViews[i];
         
         VkResult result = vkCreateFramebuffer(ld->dev, &fbInfo, NULL, ld->FrameBuffer+i);
         if(result){
@@ -825,7 +910,7 @@ AnsConfig ansGetConfig(char* filename){
 }
 
 int main(void){
-    LibsData *ld = malloc(sizeof(LibsData));
+    LibsData ld = {0}; LibsData* pld = &ld;
     AnsConfig ansCfg = ansGetConfig("config.cfg");
     
     //printf("%u\n", ld->countUniqueQueues);
@@ -834,31 +919,31 @@ int main(void){
         return 6;
     }
 
-    int exitCode = AnsMkWinInstSurf(ld, &ansCfg);
+    int exitCode = AnsMkWinInstSurf(pld, &ansCfg);
     if (exitCode) return exitCode;
 
-    exitCode = AnsDevInit(ld, ansCfg.GpuId);
+    exitCode = AnsDevInit(pld, ansCfg.GpuId);
     if (exitCode) return exitCode;
 
-    exitCode = ansInitSurface(ld);
+    exitCode = ansInitSurface(pld);
     if (exitCode) return exitCode;
     
-    exitCode = ansMkSwapChain(ld, ansCfg.Vsync);
+    exitCode = ansMkSwapChain(pld, ansCfg.Vsync);
     if (exitCode) return exitCode;
 
-    exitCode = ansMkRenderPassPipeline(ld);
+    exitCode = ansMkRenderPassPipeline(pld);
     if (exitCode) return exitCode;
 
-    exitCode = ansMkFrameBuffers(ld);
+    exitCode = ansMkFrameBuffers(pld);
     if (exitCode) return exitCode;
 
-    exitCode = ansMkCommand(ld);
+    exitCode = ansMkCommand(pld);
     if (exitCode) return exitCode;
 
     puts("[Info] Init completed");
 
-    exitCode = ansRunCycle(ld);
+    exitCode = ansRunCycle(pld);
 
-    ansClean(ld);
+    ansClean(pld);
     return exitCode;
 }
