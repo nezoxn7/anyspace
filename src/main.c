@@ -9,7 +9,11 @@
 #define MAX_FRAMES_IN_FLIGHT 2U
 #define CFG_MAX_STR_LEN 32
 
-typedef struct LibsDataT{
+typedef struct vertT {
+    vec3 pos; vec3 color;
+} Vert;
+
+typedef struct LibsDataT {
     // 4 bytes
     uint32_t scImgc; uint32_t countUniqueQueues;
     // 8 bytes
@@ -26,7 +30,7 @@ typedef struct LibsDataT{
     VkSurfaceCapabilitiesKHR surfCap;
 } LibsData;
 
-typedef struct AnsConfigT{
+typedef struct AnsConfigT {
     int WinWidth;
     int WinHeight;
     uint32_t VkVersion;
@@ -241,7 +245,7 @@ static uint32_t ansFindMemoryType(VkPhysicalDevice physDev, uint32_t typeFilter,
     return UINT32_MAX;
 }
 
-static char ansMkBuffer(VkDevice dev, VkPhysicalDevice physDev, VkMemoryPropertyFlags prop, VkDeviceSize size, VkBufferUsageFlags usage, VkBuffer *buf, VkDeviceMemory *mem){
+static int ansMkBuffer(VkDevice dev, VkPhysicalDevice physDev, VkMemoryPropertyFlags prop, VkDeviceSize size, VkBufferUsageFlags usage, VkBuffer *buf, VkDeviceMemory *mem){
     VkBufferCreateInfo bufferInfo = {0};
     bufferInfo.sType = VK_STRUCTURE_TYPE_BUFFER_CREATE_INFO;
     bufferInfo.size = size;
@@ -639,6 +643,12 @@ int ansMkRenderPassPipeline(LibsData *ld){
     return 0;
 }
 
+void ansMkVertexBuffer(LibsData *ld){
+    VkBuffer staging;
+    VkDeviceMemory stagingMem;
+    ansMkBuffer(ld->dev, ld->physDev, VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT | VK_MEMORY_PROPERTY_HOST_COHERENT_BIT, sizeof(Vert), VK_BUFFER_USAGE_TRANSFER_SRC_BIT, &staging, &stagingMem);
+}
+
 int ansMkFrameBuffers(LibsData *ld){
     ld->FrameBuffer = malloc(ld->scImgc * sizeof(VkFramebuffer));
     VkImageView FBAtt[2] = {0, ld->depthView};
@@ -929,6 +939,9 @@ int main(void){
     if (exitCode) return exitCode;
     
     exitCode = ansMkSwapChain(pld, ansCfg.Vsync);
+    if (exitCode) return exitCode;
+
+    exitCode = ansMKDepth(pld);
     if (exitCode) return exitCode;
 
     exitCode = ansMkRenderPassPipeline(pld);
