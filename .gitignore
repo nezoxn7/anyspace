@@ -1,3 +1,4 @@
 .glsld
-build
+build/**
+!build/.gitkeep
 other

@@ -4,6 +4,7 @@
 #include <cglm/cglm.h>
 
 #include <stdlib.h>
+#include <string.h>
 #include <stdio.h>
 
 #define MAX_FRAMES_IN_FLIGHT 2U
@@ -11,7 +12,7 @@
 
 typedef struct vertT {
     vec3 pos; vec3 color;
-} Vert;
+} Vertex;
 
 typedef struct LibsDataT {
     // 4 bytes
@@ -23,6 +24,7 @@ typedef struct LibsDataT {
     VkImageView *imgViews;  VkExtent2D imgExtent; VkSwapchainKHR swapchain; VkFramebuffer *FrameBuffer;
     VkRenderPass RenderPass; VkPipeline pipeline; VkPipelineLayout pipelineLayout; VkCommandPool CommandPool;
     VkImage depthImg; VkDeviceMemory depthMem; VkImageView depthView;
+    VkBuffer vertBuff; VkDeviceMemory vertMem;
     // 16 bytes
     VkSemaphore imgAvailible[MAX_FRAMES_IN_FLIGHT]; VkSemaphore renderFinished[MAX_FRAMES_IN_FLIGHT];
     VkFence fences[MAX_FRAMES_IN_FLIGHT]; VkCommandBuffer CommandBuffers[MAX_FRAMES_IN_FLIGHT];
@@ -38,13 +40,33 @@ typedef struct AnsConfigT {
     VkPresentModeKHR Vsync;
 } AnsConfig;
 
+static Vertex verts[] = {
+    {{-1,-1, 1}, {1,0,0}}, {{ 1,-1, 1}, {1,0,0}}, {{ 1, 1, 1}, {1,0,0}},
+    {{-1,-1, 1}, {1,0,0}}, {{ 1, 1, 1}, {1,0,0}}, {{-1, 1, 1}, {1,0,0}},
+
+    {{ 1,-1,-1}, {0,1,0}}, {{-1,-1,-1}, {0,1,0}}, {{-1, 1,-1}, {0,1,0}},
+    {{ 1,-1,-1}, {0,1,0}}, {{-1, 1,-1}, {0,1,0}}, {{ 1, 1,-1}, {0,1,0}},
+
+    {{-1,-1,-1}, {0,0,1}}, {{-1,-1, 1}, {0,0,1}}, {{-1, 1, 1}, {0,0,1}},
+    {{-1,-1,-1}, {0,0,1}}, {{-1, 1, 1}, {0,0,1}}, {{-1, 1,-1}, {0,0,1}},
+
+    {{ 1,-1, 1}, {1,1,0}}, {{ 1,-1,-1}, {1,1,0}}, {{ 1, 1,-1}, {1,1,0}},
+    {{ 1,-1, 1}, {1,1,0}}, {{ 1, 1,-1}, {1,1,0}}, {{ 1, 1, 1}, {1,1,0}},
+
+    {{-1, 1, 1}, {0,1,1}}, {{ 1, 1, 1}, {0,1,1}}, {{ 1, 1,-1}, {0,1,1}},
+    {{-1, 1, 1}, {0,1,1}}, {{ 1, 1,-1}, {0,1,1}}, {{-1, 1,-1}, {0,1,1}},
+
+    {{-1,-1,-1}, {1,0,1}}, {{ 1,-1,-1}, {1,0,1}}, {{ 1,-1, 1}, {1,0,1}},
+    {{-1,-1,-1}, {1,0,1}}, {{ 1,-1, 1}, {1,0,1}}, {{-1,-1, 1}, {1,0,1}},
+};
+
 #ifdef DEBUG
 static VKAPI_ATTR VkBool32 VKAPI_CALL debugCallback(
     VkDebugUtilsMessageSeverityFlagBitsEXT messageSeverity,
     VkDebugUtilsMessageTypeFlagsEXT messageType,
     const VkDebugUtilsMessengerCallbackDataEXT* pCallbackData, void* pUserData) {
-    fprintf(stderr, "validation layer: %s\n", pCallbackData->pMessage);
-    return VK_FALSE;
+        fprintf(stderr, "validation layer: %s\n", pCallbackData->pMessage);
+        return VK_FALSE;
 }
 VkDebugUtilsMessengerEXT debugMessenger;
 
@@ -245,7 +267,8 @@ static uint32_t ansFindMemoryType(VkPhysicalDevice physDev, uint32_t typeFilter,
     return UINT32_MAX;
 }
 
-static int ansMkBuffer(VkDevice dev, VkPhysicalDevice physDev, VkMemoryPropertyFlags prop, VkDeviceSize size, VkBufferUsageFlags usage, VkBuffer *buf, VkDeviceMemory *mem){
+static char ansMkBuffer(VkDevice dev, VkPhysicalDevice physDev, VkMemoryPropertyFlags prop, VkDeviceSize size, VkBufferUsageFlags usage,
+        VkBuffer *buf, VkDeviceMemory *mem){
     VkBufferCreateInfo bufferInfo = {0};
     bufferInfo.sType = VK_STRUCTURE_TYPE_BUFFER_CREATE_INFO;
     bufferInfo.size = size;
@@ -260,7 +283,39 @@ static int ansMkBuffer(VkDevice dev, VkPhysicalDevice physDev, VkMemoryPropertyF
         allocInfo.allocationSize = memReqs.size;
         allocInfo.memoryTypeIndex = ansFindMemoryType(physDev, memReqs.memoryTypeBits, prop);
     if (vkAllocateMemory(dev, &allocInfo, NULL, mem)) return 2;
-    vkBindBufferMemory(dev, *buf, *mem, 0);
+    if (vkBindBufferMemory(dev, *buf, *mem, 0)) return 3;
+    return 0;
+}
+
+static char ansCopyBuffer(VkDevice dev, uint32_t queueFamilyId, VkQueue queue, VkBuffer src, VkBuffer dst, size_t sz){
+    VkCommandPoolCreateInfo poolInfo = {VK_STRUCTURE_TYPE_COMMAND_POOL_CREATE_INFO};
+        poolInfo.flags = VK_COMMAND_POOL_CREATE_TRANSIENT_BIT;
+        poolInfo.queueFamilyIndex = queueFamilyId;
+    VkCommandPool pool;
+    if (vkCreateCommandPool(dev, &poolInfo, NULL, &pool)) return 1;
+
+    VkCommandBufferAllocateInfo allocInfo = {VK_STRUCTURE_TYPE_COMMAND_BUFFER_ALLOCATE_INFO};
+        allocInfo.commandPool = pool;
+        allocInfo.level = VK_COMMAND_BUFFER_LEVEL_PRIMARY;
+        allocInfo.commandBufferCount = 1;
+    VkCommandBuffer command;
+    if (vkAllocateCommandBuffers(dev, &allocInfo, &command)) return 2;
+
+    VkCommandBufferBeginInfo commandInfo = { VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO};
+        commandInfo.flags = VK_COMMAND_BUFFER_USAGE_ONE_TIME_SUBMIT_BIT;
+    if (vkBeginCommandBuffer(command, &commandInfo)) return 3;
+
+    VkBufferCopy region = {0};
+        region.size = sz;
+    vkCmdCopyBuffer(command, src, dst, 1, &region);
+    if (vkEndCommandBuffer(command)) return 4;
+
+    VkSubmitInfo submitInfo = {VK_STRUCTURE_TYPE_SUBMIT_INFO};
+        submitInfo.commandBufferCount = 1;
+        submitInfo.pCommandBuffers = &command;
+    if (vkQueueSubmit(queue, 1, &submitInfo, VK_NULL_HANDLE)) return 5;
+    if (vkQueueWaitIdle(queue)) return 6;
+    vkDestroyCommandPool(dev, pool, NULL);
     return 0;
 }
 
@@ -643,10 +698,28 @@ int ansMkRenderPassPipeline(LibsData *ld){
     return 0;
 }
 
-void ansMkVertexBuffer(LibsData *ld){
-    VkBuffer staging;
-    VkDeviceMemory stagingMem;
-    ansMkBuffer(ld->dev, ld->physDev, VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT | VK_MEMORY_PROPERTY_HOST_COHERENT_BIT, sizeof(Vert), VK_BUFFER_USAGE_TRANSFER_SRC_BIT, &staging, &stagingMem);
+int ansMkVertexBuffer(LibsData *ld){
+    size_t sz = sizeof(verts);
+    VkBuffer staging; VkDeviceMemory stagingMem;
+    if (ansMkBuffer(ld->dev, ld->physDev, VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT | VK_MEMORY_PROPERTY_HOST_COHERENT_BIT, sz,
+        VK_BUFFER_USAGE_TRANSFER_SRC_BIT, &staging, &stagingMem)){
+        fputs("[Error] ansMkBuffer", stderr);
+        return 88;
+    }
+    void *data;
+    if (vkMapMemory(ld->dev, stagingMem, 0, sz, 0, &data)) return 71;
+    memcpy(data, verts, sz);
+    vkUnmapMemory(ld->dev, stagingMem);
+
+    if (ansMkBuffer(ld->dev, ld->physDev, VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT, sz,
+        VK_BUFFER_USAGE_TRANSFER_DST_BIT | VK_BUFFER_USAGE_VERTEX_BUFFER_BIT, &ld->vertBuff, &ld->vertMem))
+        return 72;
+    if (ansCopyBuffer(ld->dev, ld->queueFamiliesId[0], ld->gfxQueue, staging, ld->vertBuff, sz))
+        return 36;
+
+    vkDestroyBuffer(ld->dev, staging, NULL);
+    vkFreeMemory(ld->dev, stagingMem,NULL);
+    return 0;
 }
 
 int ansMkFrameBuffers(LibsData *ld){
@@ -945,6 +1018,9 @@ int main(void){
     if (exitCode) return exitCode;
 
     exitCode = ansMkRenderPassPipeline(pld);
+    if (exitCode) return exitCode;
+
+    exitCode = ansMkVertexBuffer(pld);
     if (exitCode) return exitCode;
 
     exitCode = ansMkFrameBuffers(pld);
