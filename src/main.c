@@ -14,6 +14,12 @@ typedef struct vertT {
     vec3 pos; vec3 color;
 } Vertex;
 
+typedef struct UniformT{
+    mat4 model;
+    mat4 view;
+    mat4 proj;
+} Uniform;
+
 typedef struct LibsDataT {
     // 4 bytes
     uint32_t scImgc; uint32_t countUniqueQueues;
@@ -23,11 +29,13 @@ typedef struct LibsDataT {
     uint32_t queueFamiliesId[2]; VkQueue gfxQueue; VkQueue presQueue; VkSurfaceFormatKHR surfFormat;
     VkImageView *imgViews;  VkExtent2D imgExtent; VkSwapchainKHR swapchain; VkFramebuffer *FrameBuffer;
     VkRenderPass RenderPass; VkPipeline pipeline; VkPipelineLayout pipelineLayout; VkCommandPool CommandPool;
-    VkImage depthImg; VkDeviceMemory depthMem; VkImageView depthView;
-    VkBuffer vertBuff; VkDeviceMemory vertMem;
+    VkImage depthImg; VkDeviceMemory depthMem; VkImageView depthView; VkBuffer vertBuff; VkDeviceMemory vertMem;
+    VkDescriptorSetLayout descLayout; VkDescriptorPool descPool;
     // 16 bytes
     VkSemaphore imgAvailible[MAX_FRAMES_IN_FLIGHT]; VkSemaphore renderFinished[MAX_FRAMES_IN_FLIGHT];
     VkFence fences[MAX_FRAMES_IN_FLIGHT]; VkCommandBuffer CommandBuffers[MAX_FRAMES_IN_FLIGHT];
+    VkBuffer uniformBuf[MAX_FRAMES_IN_FLIGHT]; VkDeviceMemory uniforMem[MAX_FRAMES_IN_FLIGHT];
+    void* uniformMap[MAX_FRAMES_IN_FLIGHT]; VkDescriptorSet descSets[MAX_FRAMES_IN_FLIGHT];
     // >16
     VkSurfaceCapabilitiesKHR surfCap;
 } LibsData;
@@ -614,8 +622,22 @@ int ansMkRenderPassPipeline(LibsData *ld){
         shaderStages[1].module = fragShader;
         shaderStages[1].pName = "main";
 
-    VkPipelineVertexInputStateCreateInfo vertInputInfo = {0};
-        vertInputInfo.sType = VK_STRUCTURE_TYPE_PIPELINE_VERTEX_INPUT_STATE_CREATE_INFO;
+    VkVertexInputBindingDescription vertBind = {0, sizeof(Vertex), VK_VERTEX_INPUT_RATE_VERTEX};
+    VkVertexInputAttributeDescription vertAttr[2] = {
+        {0, 0, VK_FORMAT_R32G32B32_SFLOAT, offsetof(Vertex, pos)},
+        {1, 0, VK_FORMAT_R32G32B32_SFLOAT, offsetof(Vertex, color)}};
+
+    VkPipelineVertexInputStateCreateInfo vertInputInfo = {VK_STRUCTURE_TYPE_PIPELINE_VERTEX_INPUT_STATE_CREATE_INFO};
+        vertInputInfo.vertexBindingDescriptionCount = 1u;
+        vertInputInfo.vertexAttributeDescriptionCount = 2u;
+        vertInputInfo.pVertexBindingDescriptions = &vertBind;
+        vertInputInfo.pVertexAttributeDescriptions = vertAttr;
+    
+    VkPipelineDepthStencilStateCreateInfo DepthStencilState = {VK_STRUCTURE_TYPE_PIPELINE_DEPTH_STENCIL_STATE_CREATE_INFO};
+        DepthStencilState.depthTestEnable = VK_TRUE;
+        DepthStencilState.depthWriteEnable = VK_TRUE;
+        DepthStencilState.depthCompareOp = VK_COMPARE_OP_LESS;
+        DepthStencilState.stencilTestEnable = VK_FALSE;
 
     VkPipelineInputAssemblyStateCreateInfo asmInputInfo = {0};
         asmInputInfo.sType = VK_STRUCTURE_TYPE_PIPELINE_INPUT_ASSEMBLY_STATE_CREATE_INFO;
@@ -652,16 +674,16 @@ int ansMkRenderPassPipeline(LibsData *ld){
         colorBlendInfo.attachmentCount = 1;
         colorBlendInfo.pAttachments = &colorBlendAtt;
 
-    VkDynamicState dynamicStates[] = {VK_DYNAMIC_STATE_VIEWPORT, VK_DYNAMIC_STATE_SCISSOR};
+    VkDynamicState dynamicStates[2] = {VK_DYNAMIC_STATE_VIEWPORT, VK_DYNAMIC_STATE_SCISSOR};
 
     VkPipelineDynamicStateCreateInfo dynamicStateInfo = {0};
         dynamicStateInfo.sType = VK_STRUCTURE_TYPE_PIPELINE_DYNAMIC_STATE_CREATE_INFO;
         dynamicStateInfo.dynamicStateCount = 2;
         dynamicStateInfo.pDynamicStates = dynamicStates;
     
-    VkPipelineLayoutCreateInfo pipelineLayoutInfo = {0};
-        pipelineLayoutInfo.sType = VK_STRUCTURE_TYPE_PIPELINE_LAYOUT_CREATE_INFO;
-        //pipelineLayoutInfo.setLayoutCount = 0;
+    VkPipelineLayoutCreateInfo pipelineLayoutInfo = {VK_STRUCTURE_TYPE_PIPELINE_LAYOUT_CREATE_INFO};
+        pipelineLayoutInfo.setLayoutCount = 1;
+        pipelineLayoutInfo.pSetLayouts = &ld->descLayout;
         //pipelineLayoutInfo.pushConstantRangeCount = 0;
 
     result = vkCreatePipelineLayout(ld->dev, &pipelineLayoutInfo, NULL, &ld->pipelineLayout);
@@ -683,6 +705,7 @@ int ansMkRenderPassPipeline(LibsData *ld){
         pipelineInfo.pDynamicState = &dynamicStateInfo;
         pipelineInfo.layout = ld->pipelineLayout;
         pipelineInfo.renderPass = ld->RenderPass;
+        pipelineInfo.pDepthStencilState = &DepthStencilState;
        //pipelineInfo.subpass = 0;
        //pipelineInfo.basePipelineHandle = VK_NULL_HANDLE;
 
@@ -703,7 +726,7 @@ int ansMkVertexBuffer(LibsData *ld){
     VkBuffer staging; VkDeviceMemory stagingMem;
     if (ansMkBuffer(ld->dev, ld->physDev, VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT | VK_MEMORY_PROPERTY_HOST_COHERENT_BIT, sz,
         VK_BUFFER_USAGE_TRANSFER_SRC_BIT, &staging, &stagingMem)){
-        fputs("[Error] ansMkBuffer", stderr);
+        fputs("[Error] ansMkBuffer\n", stderr);
         return 88;
     }
     void *data;
@@ -721,6 +744,8 @@ int ansMkVertexBuffer(LibsData *ld){
     vkFreeMemory(ld->dev, stagingMem,NULL);
     return 0;
 }
+
+
 
 int ansMkFrameBuffers(LibsData *ld){
     ld->FrameBuffer = malloc(ld->scImgc * sizeof(VkFramebuffer));
@@ -794,6 +819,56 @@ int ansMkCommand(LibsData *ld){
             fprintf(stderr, "[Error] CreateFence (%u)\n", i);
             return 37;
         }
+    }
+    return 0;
+}
+
+int ansMkUniform(LibsData *ld){
+    VkDeviceSize sz = sizeof(Uniform);
+    for (uint32_t i = 0; i < MAX_FRAMES_IN_FLIGHT; i++){
+        if (ansMkBuffer (ld->dev, ld->physDev, VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT | VK_MEMORY_PROPERTY_HOST_COHERENT_BIT, sz,
+            VK_BUFFER_USAGE_UNIFORM_BUFFER_BIT, ld->uniformBuf + i, ld->uniforMem + i))
+            return 96;
+        if (vkMapMemory(ld->dev, ld->uniforMem[i], 0, sz, 0, &ld->uniformMap[i]))
+            return 95;
+    }
+    VkDescriptorSetLayoutBinding layoutBind = {0};
+        layoutBind.descriptorType = VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER;
+        layoutBind.descriptorCount = 1;
+        layoutBind.stageFlags = VK_SHADER_STAGE_VERTEX_BIT;
+    
+    VkDescriptorSetLayoutCreateInfo layoutInfo = {VK_STRUCTURE_TYPE_DESCRIPTOR_SET_LAYOUT_CREATE_INFO};
+        layoutInfo.bindingCount = 1;
+        layoutInfo.pBindings = &layoutBind;
+    if (vkCreateDescriptorSetLayout(ld->dev, &layoutInfo, NULL, &ld->descLayout)) return 73;
+
+    VkDescriptorPoolSize poolSize = {VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER, MAX_FRAMES_IN_FLIGHT};
+    VkDescriptorPoolCreateInfo descPoolInfo = {VK_STRUCTURE_TYPE_DESCRIPTOR_POOL_CREATE_INFO};
+        descPoolInfo.maxSets = MAX_FRAMES_IN_FLIGHT;
+        descPoolInfo.poolSizeCount = 1u;
+        descPoolInfo.pPoolSizes = &poolSize;
+    if (vkCreateDescriptorPool(ld->dev, &descPoolInfo, NULL, &ld->descPool)) return 79;
+
+    VkDescriptorSetLayout layouts[MAX_FRAMES_IN_FLIGHT];
+    for (uint32_t i = 0; i < MAX_FRAMES_IN_FLIGHT; i++)
+        layouts[i] = ld->descLayout;
+
+    VkDescriptorSetAllocateInfo allocInfo = {VK_STRUCTURE_TYPE_DESCRIPTOR_SET_ALLOCATE_INFO};
+        allocInfo.descriptorPool = ld->descPool;
+        allocInfo.descriptorSetCount = MAX_FRAMES_IN_FLIGHT;
+        allocInfo.pSetLayouts = layouts;
+    if (vkAllocateDescriptorSets(ld->dev, &allocInfo, ld->descSets)) return 81;
+
+    VkDescriptorBufferInfo descBuffInfo = {0};
+        descBuffInfo.range = sz;
+    VkWriteDescriptorSet write = {VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET};
+        write.descriptorType = VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER;
+        write.descriptorCount = 1u;
+        write.pBufferInfo = &descBuffInfo;
+    for (uint32_t i = 0; i < MAX_FRAMES_IN_FLIGHT; i++){
+        descBuffInfo.buffer = ld->uniformBuf[i];
+        write.dstSet = ld->descSets[i];
+        vkUpdateDescriptorSets(ld->dev, 1, &write, 0, NULL);
     }
     return 0;
 }

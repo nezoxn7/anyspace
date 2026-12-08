@@ -1,7 +1,7 @@
 cc = clang
 lflags = -lglfw -lvulkan
 cflags ?= -O2
-dflags ?= ''
+dflags ?= -DdontCheckFormats
 mode ?= 0
 
 ifeq ($(mode),1)
@@ -9,7 +9,6 @@ ifeq ($(mode),1)
 endif
 ifeq ($(mode),2)
     cflags = -O3 -march=native
-	dflags = -DdontCheckFormats
 endif
 
 build/anyspace: src/main.c build/frag.spv build/vert.spv build/config.cfg
