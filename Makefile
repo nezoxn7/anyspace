@@ -1,5 +1,5 @@
 cc = clang
-lflags = -lglfw -lvulkan
+lflags = -lglfw -lvulkan -lm
 cflags ?= -O2
 dflags ?= -DdontCheckFormats
 mode ?= 0

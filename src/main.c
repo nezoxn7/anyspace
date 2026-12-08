@@ -9,6 +9,7 @@
 
 #define MAX_FRAMES_IN_FLIGHT 2U
 #define CFG_MAX_STR_LEN 32
+#define VertCount 36U
 
 typedef struct vertT {
     vec3 pos; vec3 color;
@@ -48,7 +49,7 @@ typedef struct AnsConfigT {
     VkPresentModeKHR Vsync;
 } AnsConfig;
 
-static Vertex verts[] = {
+static Vertex verts[VertCount] = {
     {{-1,-1, 1}, {1,0,0}}, {{ 1,-1, 1}, {1,0,0}}, {{ 1, 1, 1}, {1,0,0}},
     {{-1,-1, 1}, {1,0,0}}, {{ 1, 1, 1}, {1,0,0}}, {{-1, 1, 1}, {1,0,0}},
 
@@ -745,8 +746,6 @@ int ansMkVertexBuffer(LibsData *ld){
     return 0;
 }
 
-
-
 int ansMkFrameBuffers(LibsData *ld){
     ld->FrameBuffer = malloc(ld->scImgc * sizeof(VkFramebuffer));
     VkImageView FBAtt[2] = {0, ld->depthView};
@@ -876,8 +875,18 @@ int ansMkUniform(LibsData *ld){
 int ansRunCycle(LibsData *ld){
     VkResult result; int exitCode = 0;
     uint32_t currentFrame = 0; uint32_t imgId;
-    VkClearValue clearValue = {{{0.0f, 0.0f, 0.0f, 1.0f}}};
     VkPipelineStageFlags waitStages[] = {VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT};
+
+    size_t sz = sizeof(Uniform), off = 0;
+    VkClearValue clearValue[2];
+        clearValue[0].color = (VkClearColorValue){{0,0,0,1}};
+        clearValue[1].depthStencil = (VkClearDepthStencilValue){1.0f, 0};
+
+    Uniform u;
+    vec3 axis = {0.0f, 1.0f, 0.0f};
+    vec3 eye = {2.0f, 2.0f, 2.0f};
+    vec3 center = {0.0f, 0.0f, 0.0f};
+    float aspect = (float)ld->imgExtent.width / (float)ld->imgExtent.height;
 
     VkSubmitInfo submitInfo = {0};
         submitInfo.sType = VK_STRUCTURE_TYPE_SUBMIT_INFO;
@@ -895,8 +904,8 @@ int ansRunCycle(LibsData *ld){
         //RPBeginInfo.renderArea.offset.x = 0;
         //RPBeginInfo.renderArea.offset.y = 0;
         RPBeginInfo.renderArea.extent = ld->imgExtent;
-        RPBeginInfo.pClearValues = &clearValue;
-        RPBeginInfo.clearValueCount = 1;
+        RPBeginInfo.pClearValues = clearValue;
+        RPBeginInfo.clearValueCount = 2;
 
     VkViewport viewport = {0};
         viewport.x = 0.0f;
@@ -947,9 +956,14 @@ int ansRunCycle(LibsData *ld){
 
         vkCmdBeginRenderPass(ld->CommandBuffers[currentFrame], &RPBeginInfo, VK_SUBPASS_CONTENTS_INLINE);
         vkCmdBindPipeline(ld->CommandBuffers[currentFrame], VK_PIPELINE_BIND_POINT_GRAPHICS, ld->pipeline);
+
+        vkCmdBindDescriptorSets(ld->CommandBuffers[currentFrame], VK_PIPELINE_BIND_POINT_GRAPHICS,
+            ld->pipelineLayout, 0, 1, ld->descSets+currentFrame, 0, NULL);
+        vkCmdBindVertexBuffers(ld->CommandBuffers[currentFrame], 0, 1, &ld->vertBuff, &off);
+
         vkCmdSetViewport(ld->CommandBuffers[currentFrame], 0, 1, &viewport);
         vkCmdSetScissor(ld->CommandBuffers[currentFrame], 0, 1, &scissor);
-        vkCmdDraw(ld->CommandBuffers[currentFrame], 3, 1, 0, 0);
+        vkCmdDraw(ld->CommandBuffers[currentFrame], VertCount, 1, 0, 0);
 
         vkCmdEndRenderPass(ld->CommandBuffers[currentFrame]);
         result = vkEndCommandBuffer(ld->CommandBuffers[currentFrame]);
@@ -961,7 +975,6 @@ int ansRunCycle(LibsData *ld){
         submitInfo.pCommandBuffers = ld->CommandBuffers + currentFrame;
         submitInfo.pWaitSemaphores = ld->imgAvailible + currentFrame;
         submitInfo.pSignalSemaphores = ld->renderFinished + currentFrame;
-
         presInfo.pWaitSemaphores = ld->renderFinished + currentFrame;
         presInfo.pImageIndices = &imgId;
 
@@ -971,6 +984,12 @@ int ansRunCycle(LibsData *ld){
             exitCode = 6;
             break;
         }*/
+        glm_mat4_identity(u.model);
+        glm_rotate(u.model, glfwGetTime(), axis);
+        glm_lookat(eye, center, axis, u.view);
+        glm_perspective(0.7853981634f, aspect, 0.1f, 100.0f, u.proj);
+
+        memcpy(ld->uniformMap[currentFrame], &u, sz);
 
         result = vkQueueSubmit(ld->gfxQueue, 1, &submitInfo, ld->fences[currentFrame]);
         if (result){
@@ -1017,7 +1036,18 @@ void ansClean(LibsData *ld){
         vkDestroySemaphore(ld->dev, ld->renderFinished[i], NULL);
         vkDestroySemaphore(ld->dev, ld->imgAvailible[i], NULL);
         vkDestroyFence(ld->dev, ld->fences[i], NULL);
+
+        vkDestroyBuffer(ld->dev, ld->uniformBuf[i], NULL);
+        vkFreeMemory(ld->dev, ld->uniforMem[i], NULL);
     }
+    vkDestroyBuffer(ld->dev, ld->vertBuff, NULL);
+    vkFreeMemory(ld->dev, ld->vertMem, NULL);
+
+    vkDestroyDescriptorPool(ld->dev, ld->descPool, NULL);
+    vkDestroyDescriptorSetLayout(ld->dev, ld->descLayout, NULL);
+    vkDestroyImageView(ld->dev, ld->depthView, NULL);
+    vkDestroyImage(ld->dev, ld->depthImg, NULL);
+    vkFreeMemory(ld->dev, ld->depthMem, NULL);
 
     vkDestroyCommandPool(ld->dev, ld->CommandPool, NULL);
     vkDestroyDevice(ld->dev, NULL);
@@ -1102,6 +1132,9 @@ int main(void){
     if (exitCode) return exitCode;
 
     exitCode = ansMkCommand(pld);
+    if (exitCode) return exitCode;
+
+    exitCode = ansMkUniform(pld);
     if (exitCode) return exitCode;
 
     puts("[Info] Init completed");
