@@ -877,14 +877,14 @@ int ansRunCycle(LibsData *ld){
     uint32_t currentFrame = 0; uint32_t imgId;
     VkPipelineStageFlags waitStages[] = {VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT};
 
-    size_t sz = sizeof(Uniform), off = 0;
+    const size_t sz = sizeof(Uniform), off = 0;
     VkClearValue clearValue[2];
         clearValue[0].color = (VkClearColorValue){{0,0,0,1}};
         clearValue[1].depthStencil = (VkClearDepthStencilValue){1.0f, 0};
 
     Uniform u;
     vec3 axis = {0.0f, 1.0f, 0.0f};
-    vec3 eye = {2.0f, 2.0f, 2.0f};
+    vec3 eye = {2.0f, 2.0f, 4.0f};
     vec3 center = {0.0f, 0.0f, 0.0f};
     float aspect = (float)ld->imgExtent.width / (float)ld->imgExtent.height;
 
@@ -1122,6 +1122,9 @@ int main(void){
     exitCode = ansMKDepth(pld);
     if (exitCode) return exitCode;
 
+    exitCode = ansMkUniform(pld);
+    if (exitCode) return exitCode;
+
     exitCode = ansMkRenderPassPipeline(pld);
     if (exitCode) return exitCode;
 
@@ -1132,9 +1135,6 @@ int main(void){
     if (exitCode) return exitCode;
 
     exitCode = ansMkCommand(pld);
-    if (exitCode) return exitCode;
-
-    exitCode = ansMkUniform(pld);
     if (exitCode) return exitCode;
 
     puts("[Info] Init completed");

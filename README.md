@@ -9,18 +9,27 @@
 - **Graphics API:** Vulkan
 - **Windowing / input:** GLFW
 - **Shaders:** GLSL
+- **Math Library:** CGLM
 - **Build system:** Make
 
 New dependencies may be added later, but only if they are truly necessary.
 
 ### Status
-Currently only the foundation is ready — a triangle. Everything else is a work in progress.
+Currently writed only a base 3D render. Everything else is a work in progress.
 
 ### Building
-```bash
-./build.sh
+Required system installed packages:
+```
+vulkan-headers vulkan-icd-loader spirv-headers spirv-tools vulkan-tools glfw
+```
+And install CGLM by [link](https://github.com/recp/cglm)
 
-# Compile code patch (if build.sh was runned previously)
+For debug also required:
+```
+vulkan-validation-layers
+```
+```bash
+# Build
 make
 
 # Run
@@ -35,7 +44,8 @@ AI is used rationally, with my full control over every change.
 ### Roadmap (rough)
 - [x] Window + Vulkan initialization
 - [x] First triangle
-- [ ] Camera and input handling
+- [x] First 3D Cube
+- [ ] Input handling
 - [ ] Portal rendering (non-Euclidean geometry)
 - [ ] Wormholes, hyperspace, curved spaces
 - [ ] …and more
@@ -51,6 +61,7 @@ AI is used rationally, with my full control over every change.
 - **Графический API:** Vulkan
 - **Окна / ввод:** GLFW
 - **Шейдеры:** GLSL
+- **Математическая библеотека:** CGLM
 - **Система сборки:** Make
 
 Новые зависимости могут появиться позже, но только если они действительно нужны.
@@ -59,15 +70,23 @@ AI is used rationally, with my full control over every change.
 Пока готова только основа — треугольник. Всё остальное в процессе.
 
 ### Сборка
-```bash
-./build.sh
+Для сборки требуются системно установленные пакеты:
+```
+vulkan-headers vulkan-icd-loader spirv-headers spirv-tools vulkan-tools glfw
+```
+Установите CGLM по [ссылке](https://github.com/recp/cglm)
 
-# Скомплировать патч кода (если build.sh исполнялся ранее)
+Для отладки дополнительно потребуется:
+```
+vulkan-validation-layers
+```
+```bash
+# Собрать
 make
 
 # Запустить
 make test
-# или
+# Или
 cd build && ./anyspace
 ```
 
@@ -77,7 +96,8 @@ cd build && ./anyspace
 ### План (примерный)
 - [x] Инициализация окна и Vulkan
 - [x] Первый треугольник
-- [ ] Камера и обработка ввода
+- [x] Первый 3D куб
+- [ ] Обработка ввода
 - [ ] Рендеринг порталов (неевклидова геометрия)
 - [ ] Червоточины, гиперпространство, искривлённые пространства
 - [ ] …и многое другое

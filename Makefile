@@ -23,12 +23,15 @@ build/frag.spv: src/frag.frag
 build/config.cfg: src/defaultCfg/config.cfg
 	cp src/defaultCfg/config.cfg build/
 
-.PHONY: test clean mkbuild
+.PHONY: test clean fullclean mkbuild
 
 test: build/anyspace
 	cd build && ./anyspace
 
 clean:
+	rm -f build/anyspace build/vert.spv build/frag.spv
+
+fullclean:
 	rm -rf build && mkdir build
 
 mkbuild:
