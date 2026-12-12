@@ -21,6 +21,12 @@ typedef struct UniformT{
     mat4 proj;
 } Uniform;
 
+typedef struct Camera{
+    vec3 pos;
+    vec3 front;
+    vec3 up;
+} Camera;
+
 typedef struct LibsDataT {
     // 4 bytes
     uint32_t scImgc; uint32_t countUniqueQueues;
@@ -872,21 +878,38 @@ int ansMkUniform(LibsData *ld){
     return 0;
 }
 
+void ansUserActions(GLFWwindow *win, Camera* c, float v){
+    //vec3 right;
+    //glm_cross(c->front, c->up, right);
+    //glm_normalize(right);
+    if (glfwGetKey(win, GLFW_KEY_W) == GLFW_PRESS)
+        glm_vec3_muladds(c->front, v, c->pos);
+    if (glfwGetKey(win, GLFW_KEY_S) == GLFW_PRESS)
+        glm_vec3_muladds(c->front, -v, c->pos);
+    if (glfwGetKey(win, GLFW_KEY_A) == GLFW_PRESS)
+        c->pos[0] -= v;
+    if (glfwGetKey(win, GLFW_KEY_D) == GLFW_PRESS)
+        c->pos[0] += v;
+    if (glfwGetKey(win, GLFW_KEY_SPACE) == GLFW_PRESS)
+        c->pos[1] -= v;
+    if (glfwGetKey(win, GLFW_KEY_LEFT_CONTROL) == GLFW_PRESS)
+        c->pos[1] += v;
+}
+
 int ansRunCycle(LibsData *ld){
     VkResult result; int exitCode = 0;
-    uint32_t currentFrame = 0; uint32_t imgId;
+    uint32_t currentFrame = 0u, imgId;
     VkPipelineStageFlags waitStages[] = {VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT};
 
-    const size_t sz = sizeof(Uniform), off = 0;
+    const size_t sz = sizeof(Uniform), off = 0ul;
     VkClearValue clearValue[2];
         clearValue[0].color = (VkClearColorValue){{0,0,0,1}};
         clearValue[1].depthStencil = (VkClearDepthStencilValue){1.0f, 0};
 
-    Uniform u;
-    vec3 axis = {0.0f, 1.0f, 0.0f};
-    vec3 eye = {2.0f, 2.0f, 4.0f};
-    vec3 center = {0.0f, 0.0f, 0.0f};
-    float aspect = (float)ld->imgExtent.width / (float)ld->imgExtent.height;
+    Uniform u; vec3 target;
+    Camera cam = {{0.0f,0.0f,3.0f}, {0.0f,0.0f,-1.0f}, {0.0f,1.0f,0.0f}};
+    float aspect = (float)ld->imgExtent.width / (float)ld->imgExtent.height,
+    cTime, lTime = 0.0f, deltaTime;
 
     VkSubmitInfo submitInfo = {0};
         submitInfo.sType = VK_STRUCTURE_TYPE_SUBMIT_INFO;
@@ -928,6 +951,19 @@ int ansRunCycle(LibsData *ld){
     while (!glfwWindowShouldClose(ld->win)) {
         //printf("frame = %u\n", currentFrame);
         glfwPollEvents();
+
+        cTime = glfwGetTime();
+        deltaTime = cTime - lTime;
+
+        ansUserActions(ld->win, &cam, 2.5f * deltaTime);
+
+        glm_mat4_identity(u.model);
+        //glm_rotate(u.model, cTime, (vec3){0.0f, 1.0f, 0.0f});
+        glm_vec3_add(cam.pos, cam.front, target);
+        glm_lookat(cam.pos, target, cam.up, u.view);
+        glm_perspective(0.7853981634f, aspect, 0.1f, 100.0f, u.proj);
+
+        memcpy(ld->uniformMap[currentFrame], &u, sz);
 
         vkWaitForFences(ld->dev, 1, ld->fences+currentFrame, VK_TRUE, UINT64_MAX);
         vkResetFences(ld->dev, 1, ld->fences+currentFrame);
@@ -984,13 +1020,7 @@ int ansRunCycle(LibsData *ld){
             exitCode = 6;
             break;
         }*/
-        glm_mat4_identity(u.model);
-        glm_rotate(u.model, glfwGetTime(), axis);
-        glm_lookat(eye, center, axis, u.view);
-        glm_perspective(0.7853981634f, aspect, 0.1f, 100.0f, u.proj);
-
-        memcpy(ld->uniformMap[currentFrame], &u, sz);
-
+        
         result = vkQueueSubmit(ld->gfxQueue, 1, &submitInfo, ld->fences[currentFrame]);
         if (result){
             fputs("[Error] QueueSubmit\n", stderr);
@@ -1013,6 +1043,7 @@ int ansRunCycle(LibsData *ld){
         }
 
         currentFrame = (currentFrame + 1) % MAX_FRAMES_IN_FLIGHT;
+        lTime = cTime;
     }
     return exitCode;
 }

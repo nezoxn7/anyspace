@@ -29,7 +29,7 @@ test: build/anyspace
 	cd build && ./anyspace
 
 clean:
-	rm -f build/anyspace build/vert.spv build/frag.spv
+	rm -f build/anyspace build/vert.spv build/frag.spv build/config.cfg
 
 fullclean:
 	rm -rf build && mkdir build
